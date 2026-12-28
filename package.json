@@ -1,0 +1,8 @@
+{
+  "name": "finding-alex-chapter-three",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Original co-op horror game",
+  "scripts": {"start": "node server.js"},
+  "engines": {"node": ">=20"}
+}
