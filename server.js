@@ -163,7 +163,43 @@ const LEVELS=[{"name":"The Asylum Entrance","intro":"Alex: The radio led us to t
 const PALETTE=['#d99752','#80afc9','#b6a4d4','#9eac71'];
 const dist=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y),clamp=(n,a,b)=>Math.max(a,Math.min(b,n));
 const level=w=>LEVELS[w.stage],task=w=>level(w).tasks[w.step];
-function makePlayer(id,name,color=0){return {id,name,color,x:1.5,y:1.5,angle:0,stamina:100,flash:true,down:false,safe:0};}
+function makePlayer(id,name,color=0){return {id,name,color,x:1.5,y:1.5,angle:0,stamina:100,flash:true,down:false,safe:0,coins:100,gear:{light:false,boots:false,blaster:false,medkits:0},cooldown:0};}
+// All prices and rewards are controlled by the shared game simulation.
+const SHOP=[
+ {id:'medkit',name:'Medkit',price:45,description:'One use. Revive yourself, refill stamina and gain 8 seconds of protection.',key:'Q'},
+ {id:'light',name:'Power flashlight',price:65,description:'A brighter, wider light beam whenever your flashlight is on.'},
+ {id:'boots',name:'Sprint boots',price:90,description:'Run faster, use less stamina and recover stamina faster.'},
+ {id:'blaster',name:'Pulse blaster',price:120,description:'Freeze a visible shadow within 9 meters for 5 seconds. Recharges in 15 seconds.',key:'X'}
+];
+function buyItem(w,p,id){
+ const item=SHOP.find(i=>i.id===id);
+ if(!item)return {ok:false,message:'Unknown item.'};
+ if(w.status!=='playing'||p.down||w.resetTimer>0)return {ok:false,message:'You must be standing to shop.'};
+ if(id==='medkit'?p.gear.medkits>=3:p.gear[id])return {ok:false,message:id==='medkit'?'Your medkit pouch is full.':'You already own this upgrade.'};
+ if(p.coins<item.price)return {ok:false,message:'Not enough coins.'};
+ p.coins-=item.price;
+ if(id==='medkit')p.gear.medkits++;else p.gear[id]=true;
+ return {ok:true,message:'Purchased '+item.name+' for '+item.price+' coins.'};
+}
+function useGear(w,p,id){
+ if(w.status!=='playing')return {ok:false,message:'The chapter is over.'};
+ if(id==='medkit'){
+  if(!p.gear.medkits)return {ok:false,message:'No medkit. Buy one in the shop (B).'};
+  p.gear.medkits--;p.down=false;p.safe=8;p.stamina=100;w.resetTimer=0;
+  return {ok:true,message:'Medkit used. Protected for 8 seconds.'};
+ }
+ if(id==='blaster'){
+  if(!p.gear.blaster)return {ok:false,message:'Buy the pulse blaster in the shop (B).'};
+  if(p.down||w.resetTimer>0)return {ok:false,message:'You must be standing to use the blaster.'};
+  if(p.cooldown>0)return {ok:false,message:'Blaster recharging: '+Math.ceil(p.cooldown)+'s.'};
+  const m=w.monster;
+  if(!m.active||dist(p,m)>9||!clearLine(w,p,m))return {ok:false,message:'No shadow in range or line of sight.'};
+  p.cooldown=15;m.stun=5;tell(w,p.name+' stunned the shadow!');
+  return {ok:true,message:'Shadow frozen for 5 seconds. Run!'};
+ }
+ return {ok:false,message:'Unknown equipment.'};
+}
+function reward(w,n){for(const p of w.players)p.coins+=n;}
 function makeWorld(players){return {players:players.map(p=>makePlayer(p.id,p.name,p.color)),stage:0,step:0,found:[],notes:[],checkpoint:{x:1.5,y:1.5},alex:{x:1.5,y:1.5,leader:players[0].id},monster:{x:1.5,y:1.5,active:false,grace:0},status:'playing',elapsed:0,event:1,resetTimer:0,revision:0,deaths:0,message:LEVELS[0].intro};}
 function tell(w,message){w.message=message;w.event++;}
 function wall(w,x,y){return level(w).map[Math.floor(y)]?.[Math.floor(x)]!=='0';}
@@ -176,19 +212,19 @@ const routes=new WeakMap();
 function follow(w,a,b,speed,dt){let cache=routes.get(a);const cell=Math.floor(b.x)+','+Math.floor(b.y);if(!cache||cache.stage!==w.stage||!cache.steps.length||(cache.cell!==cell&&w.elapsed-cache.time>1.6)){let steps=path(w,a,b)||[];cache={stage:w.stage,cell,time:w.elapsed,steps};routes.set(a,cache);}while(cache.steps.length&&dist(a,cache.steps[0])<.06)cache.steps.shift();const target=cache.steps[0]||b;if(!cache.steps.length&&!clearLine(w,a,b))return;const dx=target.x-a.x,dy=target.y-a.y,d=Math.hypot(dx,dy);if(d>.02){const s=Math.min(d,speed*dt);move(w,a,dx/d*s,dy/d*s,.13);}}
 function target(w,p){if(!p||p.down||w.status!=='playing'||w.resetTimer>0)return null;const fallen=w.players.find(q=>q.down&&nearby(w,p,q,1.2));if(fallen)return {type:'revive',object:fallen,label:'E · Revive '+fallen.name};const o=task(w);if(o&&nearby(w,p,o,1.15))return {...o,object:o,label:o.type==='puzzle'?'Keys 1–4 · Solve console':o.type==='exit'?'E · Continue':'E · '+o.name};return null;}
 function resetAtCheckpoint(w){for(const p of w.players){p.x=w.checkpoint.x;p.y=w.checkpoint.y;p.angle=0;p.down=false;p.safe=6;p.stamina=100;}w.alex={...w.checkpoint,leader:w.players[0]?.id};w.monster={...w.checkpoint,active:false,grace:0};w.resetTimer=0;w.revision++;tell(w,'Checkpoint restored. Progress saved. '+objective(w));}
-function nextLevel(w){if(w.stage===LEVELS.length-1){w.status='won';tell(w,'The core shuts down. Alex: We made it out. But the signal is still on my phone…');return;}w.stage++;w.step=0;w.notes=[];w.found=[];w.checkpoint={x:1.5,y:1.5};resetAtCheckpoint(w);tell(w,level(w).intro);}
+function nextLevel(w){reward(w,60);if(w.stage===LEVELS.length-1){w.status='won';tell(w,'The core shuts down. Alex: We made it out. But the signal is still on my phone…');return;}w.stage++;w.step=0;w.notes=[];w.found=[];w.checkpoint={x:1.5,y:1.5};resetAtCheckpoint(w);tell(w,level(w).intro);}
 function distanceMap(w,start){const m=level(w).map,wd=m[0].length,d=new Int16Array(wd*m.length);d.fill(-1);const first=Math.floor(start.y)*wd+Math.floor(start.x),q=[first];d[first]=0;for(let i=0;i<q.length;i++){const k=q[i],x=k%wd,y=Math.floor(k/wd);for(const [dx,dy] of [[1,0],[-1,0],[0,1],[0,-1]]){const nx=x+dx,ny=y+dy,j=ny*wd+nx;if(!wall(w,nx,ny)&&d[j]<0){d[j]=d[k]+1;q.push(j);}}}return d;}
 function spawnShadow(w,old,p){const next=task(w);if(!next)return;const wd=level(w).map[0].length,from=distanceMap(w,p),to=distanceMap(w,next),start=Math.floor(p.y)*wd+Math.floor(p.x),current=to[start];let best=-1,score=-Infinity;for(let j=0;j<from.length;j++){if(from[j]>=18&&from[j]<=48&&to[j]>=current+12){const value=-Math.abs(from[j]-24)+Math.min(20,to[j]-current)*.2;if(value>score){score=value;best=j;}}}if(best<0){w.monster.active=false;return;}w.monster={x:best%wd+.5,y:Math.floor(best/wd)+.5,active:true,grace:5};}
-function completeTask(w,p,o){const old=w.checkpoint;w.checkpoint={x:o.x,y:o.y};w.step++;w.found.push(o.id);if(o.text)w.notes.push(o.text);w.alex.leader=p.id;if(w.step>=3)spawnShadow(w,old,p);if(o.type==='puzzle'){w.notes.push('Console unlocked.');tell(w,'Correct! '+task(w).name+' is unlocked. Run!');}else tell(w,o.text+(w.step===3?' The shadow is awake.':'')+' · Checkpoint saved.');}
+function completeTask(w,p,o){reward(w,30);const old=w.checkpoint;w.checkpoint={x:o.x,y:o.y};w.step++;w.found.push(o.id);if(o.text)w.notes.push(o.text);w.alex.leader=p.id;if(w.step>=3)spawnShadow(w,old,p);if(o.type==='puzzle'){w.notes.push('Console unlocked.');tell(w,'Correct! '+task(w).name+' is unlocked. Run!');}else tell(w,o.text+(w.step===3?' The shadow is awake.':'')+' · Checkpoint saved.');}
 function interact(w,p){const t=target(w,p);if(!t)return;if(t.type==='revive'){t.object.down=false;t.object.safe=3;t.object.stamina=60;tell(w,p.name+' revived '+t.object.name);return;}if(t.type==='exit'){nextLevel(w);return;}if(t.type==='puzzle'){tell(w,'Review your collected clues, then press the numbered answer.');return;}completeTask(w,p,t.object);}
 function answerPuzzle(w,p,n){const t=target(w,p);if(!t||t.type!=='puzzle')return;if(n===level(w).answer)completeTask(w,p,t.object);else tell(w,'Incorrect. Check the evidence in your journal (J).');}
 function objective(w){if(w.status==='won')return 'Chapter complete';const o=task(w);return o.type==='puzzle'?'Solve '+o.name:o.type==='exit'?'Reach '+o.name:'Find '+o.name;}
 function tick(w,inputs,dt){if(w.status!=='playing')return;w.elapsed+=dt;if(w.resetTimer>0){w.resetTimer-=dt;if(w.resetTimer<=0)resetAtCheckpoint(w);return;}
- const rev=w.revision;for(const p of w.players){const c=inputs[p.id]||{};p.safe=Math.max(0,(p.safe||0)-dt);if(Number.isFinite(c.angle))p.angle=c.angle;if(typeof c.flash==='boolean')p.flash=c.flash;if(p.down)continue;const f=(c.w?1:0)-(c.s?1:0),s=(c.d?1:0)-(c.a?1:0),len=Math.hypot(f,s)||1,run=c.run&&p.stamina>1&&(f||s);p.stamina=clamp(p.stamina+(run?-24:14)*dt,0,100);const v=run?3.65:2.3;move(w,p,(Math.cos(p.angle)*f-Math.sin(p.angle)*s)/len*v*dt,(Math.sin(p.angle)*f+Math.cos(p.angle)*s)/len*v*dt);if(c.use){c.use=false;interact(w,p);}if(c.answer){let n=c.answer;c.answer=0;answerPuzzle(w,p,n);}if(w.status!=='playing'||w.revision!==rev)return;}
+ const rev=w.revision;for(const p of w.players){p.cooldown=Math.max(0,p.cooldown-dt);const c=inputs[p.id]||{};p.safe=Math.max(0,(p.safe||0)-dt);if(Number.isFinite(c.angle))p.angle=c.angle;if(typeof c.flash==='boolean')p.flash=c.flash;if(p.down)continue;const f=(c.w?1:0)-(c.s?1:0),s=(c.d?1:0)-(c.a?1:0),len=Math.hypot(f,s)||1,run=c.run&&p.stamina>1&&(f||s);p.stamina=clamp(p.stamina+(run?(p.gear.boots?-15:-24):(p.gear.boots?22:14))*dt,0,100);const v=run?(p.gear.boots?4.45:3.65):2.3;move(w,p,(Math.cos(p.angle)*f-Math.sin(p.angle)*s)/len*v*dt,(Math.sin(p.angle)*f+Math.cos(p.angle)*s)/len*v*dt);if(c.use){c.use=false;interact(w,p);}if(c.answer){let n=c.answer;c.answer=0;answerPuzzle(w,p,n);}if(w.status!=='playing'||w.revision!==rev)return;}
  const living=w.players.filter(p=>!p.down);if(!living.length){w.deaths++;w.resetTimer=4;tell(w,'The shadow caught everyone. Restoring your checkpoint…');return;}const leader=living.find(p=>p.id===w.alex.leader)||living[0];w.alex.leader=leader.id;if(dist(w.alex,leader)>.7||!clearLine(w,w.alex,leader))follow(w,w.alex,leader,3.55,dt);
- const m=w.monster;if(m.active){m.grace=Math.max(0,m.grace-dt);if(m.grace===0){const chosen=living.reduce((a,b)=>dist(a,m)<dist(b,m)?a:b);follow(w,m,chosen,chosen.flash?1.95:1.55,dt);for(const p of living){if(!p.safe&&dist(p,m)<.43&&clearLine(w,p,m)){p.down=true;tell(w,p.name+' was caught! '+(w.players.length>1?'A teammate can revive them.':'Restoring your checkpoint…'));}}}}}
+ const m=w.monster;if(m.active){if(m.stun>0){m.stun=Math.max(0,m.stun-dt);return;}m.grace=Math.max(0,m.grace-dt);if(m.grace===0){const chosen=living.reduce((a,b)=>dist(a,m)<dist(b,m)?a:b);follow(w,m,chosen,chosen.flash?1.95:1.55,dt);for(const p of living){if(!p.safe&&dist(p,m)<.43&&clearLine(w,p,m)){p.down=true;tell(w,p.name+' was caught! '+(w.players.length>1?'A teammate can revive them.':'Restoring your checkpoint…'));}}}}}
 
-return {makeWorld,tick};})();
+return {makeWorld,tick,buyItem,useGear};})();
 // Multiplayer server. Requires only Node.js; no npm packages or database.
 const http=require('node:http'),fs=require('node:fs'),pathModule=require('node:path'),crypto=require('node:crypto');
 const HTML3=fs.readFileSync(pathModule.join(__dirname,'chapter3.html'));
@@ -213,6 +249,7 @@ async function api(req,res){let body='';try{for await(const chunk of req){body+=
  if(data.action==='create'){if(!permit(req))return fail(res,'Too many attempts. Try again in a minute.',429);if(rooms.size>=150)return fail(res,'The server is full. Try again later.',503);const room={chapter:chapterOf(data),code:newCode(),host:null,members:[],world:null};const m=addMember(room,data.name);room.host=m.id;rooms.set(room.code,room);return json(res,200,{...info(room,m),token:m.token});}
  const room=rooms.get(String(data.code||'').trim().toUpperCase());if(data.action==='join'){if(!permit(req))return fail(res,'Too many attempts. Try again in a minute.',429);if(!room)return fail(res,'Party not found. Check the code.',404);if(room.chapter!==(chapterOf(data)))return fail(res,'This party is playing Chapter '+room.chapter+'. Open that chapter and enter the code again.');if(room.world)return fail(res,'That party has already started.');if(room.members.length>=4)return fail(res,'That party is full.');const m=addMember(room,data.name);return json(res,200,{...info(room,m),token:m.token});}
  if(!room)return fail(res,'Party expired or closed. Make a new party.',404);const m=room.members.find(p=>p.token===data.token);if(!m)return fail(res,'Your seat expired. Rejoin a new party.',403);m.seen=now();
+ if(data.action==='equipment'){if(room.chapter!==5||room.world?.status!=='playing')return fail(res,'Equipment is available in an active Chapter Five game.');const p=room.world.players.find(q=>q.id===m.id);if(!p)return fail(res,'Player unavailable.',403);if(data.kind!=='buy'&&data.kind!=='gear')return fail(res,'Unknown equipment action.');const result=data.kind==='buy'?Chapter5.buyItem(room.world,p,data.item):Chapter5.useGear(room.world,p,data.item);return json(res,200,{...info(room,m),result});}
  if(data.action==='poll'){if(room.world?.status==='playing'&&data.input){const old=m.input.use,oldAnswer=m.input.answer;m.input=cleanInput(data.input);m.input.use=m.input.use||old;m.input.answer=m.input.answer||oldAnswer||0;m.inputAt=now();}return json(res,200,info(room,m));}
  if(data.action==='start'){if(m.id!==room.host)return fail(res,'Only the host can start.');if(room.members.length<2)return fail(res,'Wait for at least one friend.');if(!room.world){room.world=ENGINE[room.chapter].makeWorld(room.members);for(const q of room.members)q.input={};}return json(res,200,info(room,m));}
  if(data.action==='leave'){remove(room,m);return json(res,200,{ok:true});}
